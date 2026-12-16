@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env*
+.secrets/
+run-result.json
+*.html
+*.log

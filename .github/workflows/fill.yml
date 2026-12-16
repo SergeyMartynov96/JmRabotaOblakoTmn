@@ -1,0 +1,63 @@
+name: ПиС5 и Р141 — заполнение
+on:
+  schedule:
+    - cron: '0 2 * * *'
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [morning, suppliers]
+        default: morning
+      apply:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: pis5-r141-tables
+  cancel-in-progress: false
+jobs:
+  fill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LIFEMART_LOGIN: ${{ secrets.LIFEMART_LOGIN }}
+      LIFEMART_PASSWORD: ${{ secrets.LIFEMART_PASSWORD }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      STAGE: ${{ inputs.stage || (github.event.schedule == '0 2 * * *' && 'morning' || 'suppliers') }}
+      APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Check required settings before writes
+        if: env.APPLY == 'true'
+        run: |
+          python - <<'PY'
+          import os
+          names=['LIFEMART_LOGIN','LIFEMART_PASSWORD','TELEGRAM_BOT_TOKEN']
+          absent=[n for n in names if not os.getenv(n)]
+          if absent:raise SystemExit('Missing Actions Secrets: '+', '.join(absent))
+          PY
+      - name: Install browser
+        if: env.APPLY == 'true'
+        run: python -m playwright install --with-deps chromium
+      - name: Bind to business date
+        run: echo "EXPECTED_RUN_DATE=$(TZ=Asia/Yekaterinburg date +%F)" >> "$GITHUB_ENV"
+      - name: Fill agreed cells
+        run: |
+          if [ "$APPLY" = true ]; then
+            python -m lifemart.run --stage "$STAGE" --apply
+          else
+            python -m lifemart.run --stage "$STAGE"
+          fi
+      - name: Preserve technical receipt only
+        if: always() && hashFiles('run-result.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fill-receipt-${{ github.run_id }}
+          path: run-result.json
+          retention-days: 7
