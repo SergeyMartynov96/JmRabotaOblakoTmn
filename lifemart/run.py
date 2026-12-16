@@ -123,6 +123,8 @@ def main():
         try:
             job.morning(b,day)
         except Exception as e:job.errors.append((b.name,'layout/source',type(e).__name__))
+    try:job.sources.close()
+    except Exception as e:job.errors.append(('ПиС5/Р141','закрытие источников',type(e).__name__))
     if args.apply and job.plans:
         from playwright.sync_api import sync_playwright
         try:

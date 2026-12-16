@@ -10,18 +10,51 @@ from .config import BRANCHES,FOOD
 from .rules import supplier
 
 class Sources:
-    def __init__(self):self.client=ReportSUReports();self.cache={};self.bi=None
+    def __init__(self):self.client=ReportSUReports();self.cache={};self.bi=None;self._browser_attempted=False;self._pw=None;self._browser=None
     def read(self,kind,b,day):
         cache=(kind,b.department,day)
         if cache in self.cache:
             if isinstance(self.cache[cache],Exception):raise self.cache[cache]
             return self.cache[cache]
-        try:result=getattr(self,kind)(b,day)
+        try:
+            try:result=getattr(self,kind)(b,day)
+            except (TimeoutError,urllib.error.URLError) as exc:
+                import ssl
+                if isinstance(exc,urllib.error.HTTPError) or isinstance(getattr(exc,'reason',None),ssl.SSLCertVerificationError) or self._browser_attempted:raise
+                self.browser_fallback()
+                result=getattr(self,kind)(b,day)
         except Exception as exc:self.cache[cache]=exc;raise
         self.cache[cache]=result;return result
+    def browser_fallback(self):
+        self._browser_attempted=True
+        from playwright.sync_api import sync_playwright
+        import shutil
+        from reports.session import report_bi
+        print('SU: bounded browser sign-in fallback',flush=True)
+        self._pw=sync_playwright().start()
+        self._browser=self._pw.chromium.launch(headless=True,executable_path=shutil.which('google-chrome'))
+        self.bi=report_bi(self._browser,self.client);self.bi.authenticate()
+    def close(self):
+        if self.bi is not None:self.bi.close()
+        if self._browser is not None:self._browser.close()
+        if self._pw is not None:self._pw.stop()
+    def request(self,path,data=None):
+        context=getattr(self.client,'report_context',None)
+        if context is None:return self.client.request(path,data)
+        parsed=urllib.parse.urlsplit(path)
+        allowed=('/receipts/receiptsGeneral/ajax_report','/turnover/writeOffAct/report','/turnover/waybill/report')
+        if parsed.scheme or parsed.netloc or parsed.path not in allowed or (data is not None and parsed.path!=allowed[0]):raise StructureError('Только чтение согласованных отчётов СУ')
+        url='https://su.lifemart.ru'+path
+        if data is None:response=context.request.get(url,timeout=180000)
+        else:response=context.request.post(url,data=urllib.parse.urlencode(data,doseq=True).encode(),headers={'Content-Type':'application/x-www-form-urlencoded'},timeout=180000)
+        observed=urllib.parse.urlsplit(response.url)
+        if response.status!=200 or (observed.scheme,observed.netloc,observed.path)!=('https','su.lifemart.ru',parsed.path):raise StructureError('Не подтверждён источник отчёта СУ')
+        html=response.text()
+        if 'LoginForm[password]' in html:raise StructureError('Истекла сессия отчётов СУ')
+        return html
     def revenue(self,b,day):
         self.client.ensure_authenticated()
-        html=self.client.request('/receipts/receiptsGeneral/ajax_report',{'department[]':[str(x.department) for x in BRANCHES],
+        html=self.request('/receipts/receiptsGeneral/ajax_report',{'department[]':[str(x.department) for x in BRANCHES],
             'brandId':'','format':'1','date_s':day.strftime('%d.%m.%Y'),'date_do':day.strftime('%d.%m.%Y'),'day_of_week[]':['all'],'night':'2'})
         return revenue_report(html,b.title,day)
     def writeoff(self,b,day):return writeoff_report(self.client.writeoff(b,day),b.title,day)
@@ -29,7 +62,7 @@ class Sources:
         self.client.ensure_authenticated()
         params={'Waybill[insert_date_from]':day.strftime('%d.%m.%Y'),'Waybill[insert_date_to]':day.strftime('%d.%m.%Y'),
                 'Waybill[recipient_id][]':b.department,'Waybill[itemsOnPage]':'1000','yt19':'Сформировать'}
-        html=self.client.request('/turnover/waybill/report?'+urllib.parse.urlencode(params))
+        html=self.request('/turnover/waybill/report?'+urllib.parse.urlencode(params))
         return html
     def invoices(self,b,day):
         html=self.invoice_source(b,day)
