@@ -56,4 +56,11 @@ class Rules(unittest.TestCase):
         with patch('lifemart.run.guard'),patch('lifemart.run.date_verified'),patch('lifemart.run.RevenueSheet',return_value=sheet):
             self.assertEqual(job.execute(None,day),0)
         self.assertEqual(job.preserved,1)
+    def test_column_change_stops_write(self):
+        day=dt.date(2026,12,15);job=Job('morning',True)
+        job.plan(BRANCHES[0],172573548,revenue(),4,2,'10',day,(4,0))
+        sheet=MagicMock();sheet.anchor_value.side_effect=[('date','verified'),('string','другой показатель')]
+        with patch('lifemart.run.guard'),patch('lifemart.run.date_verified'),patch('lifemart.run.RevenueSheet',return_value=sheet):
+            with self.assertRaises(StructureError):job.execute(None,day)
+        sheet.put_blank.assert_not_called()
 if __name__=='__main__':unittest.main()

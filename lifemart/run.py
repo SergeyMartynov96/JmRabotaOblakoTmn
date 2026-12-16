@@ -23,10 +23,15 @@ def date_verified(book,gid,cell,day):
     if kind not in ('date','datetime') or not m or dt.date(int(m[1]),int(m[2])+1,int(m[3]))!=day:raise StructureError('Полная дата назначения не совпала')
 
 class Job:
-    def __init__(self,stage,apply,sources=None):self.stage=stage;self.apply=apply;self.sources=sources or Sources();self.plans=[];self.errors=[];self.preserved=0
+    def __init__(self,stage,apply,sources=None):self.stage=stage;self.apply=apply;self.sources=sources or Sources();self.plans=[];self.errors=[];self.preserved=0;self.headers={}
     def plan(self,b,gid,rows,r,c,v,day,anchor):
         if value(rows,r,c).strip():self.preserved+=1;return
         if v is None or v=='—':return
+        if gid==b.procurement_gid:hr=0
+        else:
+            base=(r//34)*34
+            hr=base+13 if base+14<=r<=base+20 and c<7 else base+14 if base+15<=r<=base+21 and c>=10 else base+24 if base+25<=r<=base+31 and c>=10 else base+2
+        if value(rows,hr,c).strip():self.headers[b.department,gid,r,c]=(hr,c,value(rows,hr,c).strip())
         self.plans.append((b,gid,r,c,str(v),day,anchor))
     def morning(self,b,day):
         print(b.name+': проверка показателей',flush=True)
@@ -98,7 +103,13 @@ class Job:
                     editors[b.department,gid]=RevenueSheet(browser,dest,day)
                 sheet=editors[b.department,gid];ac=a1(*anchor)
                 date_verified(b.book,gid,ac,date)
-                sheet.anchors={ac:sheet.anchor_value(ac)};cell=a1(r,c);sheet.allowed={cell}
+                sheet.anchors={ac:sheet.anchor_value(ac)}
+                header=self.headers.get((b.department,gid,r,c))
+                if header:
+                    hr,hc,expected=header;ha=a1(hr,hc);observed=sheet.anchor_value(ha)
+                    if key(observed[1])!=key(expected):raise StructureError('Столбец назначения изменился')
+                    sheet.anchors[ha]=observed
+                cell=a1(r,c);sheet.allowed={cell}
                 if sheet.put_blank(cell,v):written+=1
                 else:self.preserved+=1
         finally:
