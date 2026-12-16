@@ -44,7 +44,10 @@ jobs:
           PY
       - name: Install browser
         if: env.APPLY == 'true'
-        run: python -m playwright install --with-deps chromium
+        run: |
+          if ! command -v google-chrome >/dev/null; then
+            python -m playwright install --with-deps chromium
+          fi
       - name: Bind to business date
         run: echo "EXPECTED_RUN_DATE=$(TZ=Asia/Yekaterinburg date +%F)" >> "$GITHUB_ENV"
       - name: Fill agreed cells
