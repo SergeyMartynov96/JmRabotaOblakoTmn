@@ -2,12 +2,11 @@ name: ПиС5 и Р141 — заполнение
 on:
   schedule:
     - cron: '0 2 * * *'
-    - cron: '0 11 * * *'
   workflow_dispatch:
     inputs:
       stage:
         type: choice
-        options: [morning, suppliers]
+        options: [morning]
         default: morning
       apply:
         type: boolean
@@ -25,7 +24,7 @@ jobs:
       LIFEMART_LOGIN: ${{ secrets.LIFEMART_LOGIN }}
       LIFEMART_PASSWORD: ${{ secrets.LIFEMART_PASSWORD }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      STAGE: ${{ inputs.stage || (github.event.schedule == '0 2 * * *' && 'morning' || 'suppliers') }}
+      STAGE: ${{ inputs.stage || 'morning' }}
       APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
