@@ -1,0 +1,17 @@
+name: Проверка кода ПиС5 и Р141
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install -r requirements.txt
+      - run: python3 -m unittest discover -s tests -v
+      - run: python3 -m compileall -q lifemart metrics_lib
