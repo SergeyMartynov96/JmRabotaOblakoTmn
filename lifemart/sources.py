@@ -87,7 +87,7 @@ class Sources:
                 return html
             except (TimeoutError,urllib.error.URLError):
                 if attempt or time.monotonic()>=deadline:raise
-    def orders(self,b,days):
+    def orders(self,b,days,wanted=None):
         start=min(days)-dt.timedelta(days=7);today=max(days)
         found={};page=1;pages=1
         while page<=pages:
@@ -103,7 +103,7 @@ class Sources:
                 arrival=dt.datetime.strptime(row[3],'%d.%m.%Y').date()
                 if arrival not in days or any(x in row[9].casefold() for x in ('отказ','отмен','удален')):continue
                 name=supplier(row[8])
-                if name is None:continue
+                if name is None or (wanted is not None and (arrival,name) not in wanted):continue
                 if row[1] in found:raise StructureError('Повтор заявки на страницах')
                 found[row[1]]=(arrival,name)
             page+=1

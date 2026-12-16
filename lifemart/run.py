@@ -70,7 +70,7 @@ class Job:
         amounts={}
         if pending:
             print(b.name+': чтение заявок для '+str(len(pending))+' дат',flush=True)
-            amounts=self.sources.orders(b,[x[0] for x in pending])
+            amounts=self.sources.orders(b,[x[0] for x in pending],wanted={(date,name) for date,_,_,missing in pending for name in missing})
         for date,sr,cols,missing in pending:
             for name,c in missing.items():
                 n=amounts.get((date,name))
