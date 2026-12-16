@@ -29,9 +29,16 @@ def status(ok,errors=None):
 def completed_morning(day):
     token=os.getenv('GH_TOKEN');repo=os.getenv('GITHUB_REPOSITORY')
     if not token or not repo:raise StructureError('Нет доступа к подтверждению утра')
+    class ArtifactRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,request,fp,code,msg,headers,newurl):
+            redirected=super().redirect_request(request,fp,code,msg,headers,newurl)
+            from urllib.parse import urlsplit
+            if redirected and urlsplit(newurl).hostname!='api.github.com':redirected.remove_header('Authorization')
+            return redirected
+    opener=urllib.request.build_opener(ArtifactRedirect())
     def get(path):
         request=urllib.request.Request('https://api.github.com/repos/'+repo+path,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json'})
-        with urllib.request.urlopen(request,timeout=30) as r:return r.read()
+        with opener.open(request,timeout=30) as r:return r.read()
     runs=json.loads(get('/actions/workflows/fill.yml/runs?status=success&per_page=30'))['workflow_runs']
     for run in runs:
         created=dt.datetime.fromisoformat(run['created_at'].replace('Z','+00:00')).astimezone(ZoneInfo('Asia/Yekaterinburg')).date()
@@ -107,6 +114,7 @@ def main():
         if args.deliver:status(True)
     except Exception as exc:
         result['errors']=[{'stage':stage,'type':type(exc).__name__}]
+        if isinstance(exc,StructureError):result['errors'][0]['reason']=str(exc)
         if args.deliver:
             try:status(False,stage+'; успешно: '+(', '.join(accepted) or 'нет'))
             except Exception:result['notification_failed']=True
