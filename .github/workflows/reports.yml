@@ -1,0 +1,55 @@
+name: Утренние отчёты
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      deliver:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pis5-r141-tables
+  cancel-in-progress: false
+jobs:
+  reports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LIFEMART_LOGIN: ${{ secrets.LIFEMART_LOGIN }}
+      LIFEMART_PASSWORD: ${{ secrets.LIFEMART_PASSWORD }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      DELIVER: ${{ github.event_name == 'schedule' || inputs.deliver }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install -r requirements.txt
+      - run: python3 -m unittest discover -s tests -q
+      - name: Browser runtime
+        run: |
+          if ! command -v google-chrome >/dev/null; then
+            python3 -m playwright install --with-deps chromium
+          fi
+      - name: Business date
+        run: echo "EXPECTED_RUN_DATE=$(TZ=Asia/Yekaterinburg date +%F)" >> "$GITHUB_ENV"
+      - name: Assemble complete reports
+        run: |
+          if [ "$DELIVER" = true ]; then
+            python3 -m reports.run --deliver
+          else
+            python3 -m reports.run
+          fi
+      - name: Notify failed technical stage
+        if: failure() && env.DELIVER == 'true'
+        run: python3 -m reports.run --failure-only
+      - name: Delivery receipt without private images
+        if: always() && hashFiles('report-result.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: delivery-receipt-${{ github.run_id }}
+          path: report-result.json
+          retention-days: 14

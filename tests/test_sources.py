@@ -1,26 +1,21 @@
 import datetime as dt,unittest
-from decimal import Decimal
-from lifemart.sources import Sources
+from unittest.mock import patch
+from lifemart.run import Job
 from lifemart.config import BRANCHES
-from metrics_lib.core import StructureError
-
-class SourceRules(unittest.TestCase):
-    def test_existing_supplier_card_is_not_requested(self):
-        branch=BRANCHES[0];day=dt.date(2026,12,15);calls=[]
-        def row(ident,name):
-            v=['',ident,'14.12.2026','15.12.2026','15.12.2026','',branch.title,'',name,'На рассмотрении','','100']
-            return '<tr>'+''.join('<td>'+s+'</td>' for s in v)+'</tr>'
-        report='<table>'+row('1234567','ИП Мурачев Михаил Анатольевич')+row('1234568','КИСЕЛЬ')+'</table>'
-        card='<table>'+''.join('<tr><td>'+k+'</td><td>'+v+'</td></tr>' for k,v in [('Подразделение',branch.title),('Поставщик','ИП Мурачев Михаил Анатольевич'),('Дата привоза заявки','15.12.2026')])+'<tr><td class="supply-total-price">100</td></tr></table>'
-        class Fake(Sources):
-            def order_read(self,path,data=None):
-                calls.append(path)
-                if 'report' in path:return report
-                if path.endswith('/1234567'):return card
-                raise AssertionError('Filled supplier must not be fetched')
-        result=Fake().orders(branch,[day],wanted={(day,'Мурачев')})
-        self.assertEqual(result[(day,'Мурачев')],Decimal(100))
-        self.assertEqual(len(calls),2)
-    def test_su_application_changes_are_forbidden(self):
-        for path,data in [('/turnover/supplyRequest/update/1234567',{}),('/turnover/supplyRequest/view/1234567',{})]:
-            with self.assertRaises(StructureError):Sources().order_read(path,data)
+from test_rules import revenue
+class Procurement(unittest.TestCase):
+    def test_reads_labeled_total_without_su_requests(self):
+        day=dt.date(2026,12,15);rows=revenue();supp=[['День недели','Дата','ИванПро','СУММА ГОТОВАЯ+ЯПОНИЯ'],[],[],[],['вт','15.12.2026','500','500']]
+        job=Job('morning',False)
+        with patch('lifemart.run.csv_sheet',return_value=supp),patch('lifemart.run.date_verified'):
+            job.procurement(BRANCHES[0],day,rows)
+        self.assertEqual(len(job.plans),1)
+        self.assertEqual(job.plans[0][1],BRANCHES[0].revenue_gid)
+        self.assertEqual(job.plans[0][4],'500')
+    def test_preserves_filled_procurement(self):
+        day=dt.date(2026,12,15);rows=revenue();rows[4][9]='123'
+        supp=[['День недели','Дата','ИванПро','СУММА ГОТОВАЯ+ЯПОНИЯ'],[],[],[],['вт','15.12.2026','500','500']]
+        job=Job('morning',False)
+        with patch('lifemart.run.csv_sheet',return_value=supp),patch('lifemart.run.date_verified'):
+            job.procurement(BRANCHES[0],day,rows)
+        self.assertFalse(job.plans)

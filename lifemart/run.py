@@ -57,40 +57,25 @@ class Job:
             except Exception as e:self.errors.append((b.name,'reasons',type(e).__name__))
         self.procurement(b,day,rows)
     def procurement(self,b,day,rows=None):
-        supp=csv_sheet(b.book,b.procurement_gid);days=[day+dt.timedelta(days=i) for i in range(3)]
-        pending=[]
-        for date in days:
-            try:
-                sr,cols=supplier_layout(supp,date);date_verified(b.book,b.procurement_gid,a1(sr,1),date)
-                missing={name:c for name,c in cols.items() if not value(supp,sr,c).strip()}
-                if missing:pending.append((date,sr,cols,missing))
-            except StructureError:
-                # No future date is not a failure; yesterday is mandatory.
-                if date==day:raise
-        amounts={}
-        if pending:
-            print(b.name+': чтение заявок для '+str(len(pending))+' дат',flush=True)
-            amounts=self.sources.orders(b,[x[0] for x in pending],wanted={(date,name) for date,_,_,missing in pending for name in missing})
-        for date,sr,cols,missing in pending:
-            for name,c in missing.items():
-                n=amounts.get((date,name))
-                if n is not None and n>0:self.plan(b,b.procurement_gid,supp,sr,c,amount(n),date,(sr,1))
-        if rows is None:return
-        for date in days:
+        if rows is None:raise StructureError('Только перенос закупа в выручку')
+        supp=csv_sheet(b.book,b.procurement_gid)
+        totals=[c for c,label in enumerate(supp[0]) if key(label)=='суммаготоваяяпония']
+        if len(totals)!=1:raise StructureError('Не найден единственный итог готовой еды и Японии')
+        for date in [day+dt.timedelta(days=i) for i in range(3)]:
             try:
                 rr,_,_,_=revenue_layout(rows,date)
                 if value(rows,rr,9).strip():self.preserved+=1;continue
-                sr,cols=supplier_layout(supp,date)
-                items=[]
-                for name,c in cols.items():
-                    if name not in FOOD:continue
-                    from metrics_lib.core import number
-                    raw=value(supp,sr,c)
-                    if raw.strip():items.append(number(raw))
-                    elif (date,name) in amounts:items.append(number(amount(amounts[date,name])))
-                if items:
-                    date_verified(b.book,b.revenue_gid,a1(rr,0),date)
-                    self.plan(b,b.revenue_gid,rows,rr,9,amount(sum(items)),date,(rr,0))
+                sr,_=supplier_layout(supp,date)
+                date_verified(b.book,b.procurement_gid,a1(sr,1),date)
+                raw=value(supp,sr,totals[0])
+                if not raw.strip():
+                    if date==day:raise StructureError('Вчерашний закуп в листе поставщиков пуст')
+                    continue
+                from metrics_lib.core import number
+                n=number(raw)
+                if n<0:raise StructureError('Отрицательный итог закупа')
+                date_verified(b.book,b.revenue_gid,a1(rr,0),date)
+                self.plan(b,b.revenue_gid,rows,rr,9,amount(n),date,(rr,0))
             except StructureError:
                 if date==day:raise
     def execute(self,browser,day):
@@ -120,7 +105,7 @@ def notify(result):
     from .telegram import BotClient,decrypt_recipient
     token=os.getenv('TELEGRAM_BOT_TOKEN');bot=BotClient(token);me=bot.identity()
     chat=decrypt_recipient(token,me['id'],json.loads(Path(__file__).with_name('owner.enc.json').read_text()))
-    stage='07:00 — утреннее заполнение' if result['stage']=='morning' else '16:00 — поставщики'
+    stage='07:00 — утреннее заполнение'
     labels={'revenue':'выручка','writeoff':'списания','uv':'УВ','osa':'OSA 20:00','invoices':'накладные','reasons':'причины списаний','layout/source':'дата или источник'}
     failures={'TimeoutError':'источник не ответил вовремя','URLError':'ошибка сети','HTTPError':'ошибка доступа к источнику','StructureError':'не пройдена проверка данных'}
     text=('✅' if not result['errors'] else '⚠️')+' ПиС5 и Р141\n'+stage+'\n'
@@ -132,12 +117,11 @@ def notify(result):
     if message.get('chat',{}).get('id')!=chat or message.get('chat',{}).get('type')!='private' or not message.get('message_id'):raise StructureError('Telegram не подтвердил получателя')
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--stage',choices=['morning','suppliers'],default='morning');p.add_argument('--apply',action='store_true');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--stage',choices=['morning'],default='morning');p.add_argument('--apply',action='store_true');args=p.parse_args()
     day=reporting_day();guard(day);job=Job(args.stage,args.apply);written=0
     for b in BRANCHES:
         try:
-            if args.stage=='morning':job.morning(b,day)
-            else:job.procurement(b,day)
+            job.morning(b,day)
         except Exception as e:job.errors.append((b.name,'layout/source',type(e).__name__))
     if args.apply and job.plans:
         from playwright.sync_api import sync_playwright

@@ -19,6 +19,12 @@ class BotError(RuntimeError):
         self.delivery_state = delivery_state
         self.details = details
 
+def album_rejection(payload):
+    if payload.get('ok') is False and type(payload.get('error_code')) is int:
+        code = payload['error_code']
+        return BotError('Telegram album rejected (code ' + str(code) + ')', delivery_state='rejected', details=payload)
+    return None
+
 class BotClient:
     METHODS = {'copyMessages', 'getMe', 'getWebhookInfo', 'getUpdates', 'sendMessage', 'sendMediaGroup'}
 
@@ -64,3 +70,76 @@ def decrypt_recipient(token, bot_id, envelope):
     if payload.get('chat_type') != 'private' or type(ident) is not int or ident <= 0:
         raise BotError('Recipient binding is not a private chat')
     return ident
+
+def telegram_photo(data):
+    """Encode a standard RGB JPEG on the wire; retain the native PNG unchanged."""
+    import io
+    from PIL import Image
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            if image.mode in ('RGBA', 'LA') or 'transparency' in image.info:
+                rgba = image.convert('RGBA')
+                rgb = Image.new('RGB', image.size, 'white')
+                rgb.paste(rgba, mask=rgba.getchannel('A'))
+            else:
+                rgb = image.convert('RGB')
+            output = io.BytesIO()
+            rgb.save(output, format='JPEG', quality=95, subsampling=0, optimize=True)
+            prepared = output.getvalue()
+    except Exception:
+        raise BotError('Report image could not be prepared', delivery_state='rejected') from None
+    if len(prepared) > 10000000:
+        raise BotError('Prepared report photo exceeds Telegram limit', delivery_state='rejected')
+    return prepared
+
+def send_album(client, chat_id, paths, caption):
+    """Send one complete album, without retrying ambiguous delivery failures."""
+    from pathlib import Path
+    import uuid
+    if not 2 <= len(paths) <= 10:
+        raise BotError('Album must contain 2 to 10 images')
+    boundary = 'lifemart-' + uuid.uuid4().hex
+    media = []
+    parts = []
+
+    def field(name, value):
+        parts.append(('--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n').encode())
+    for i, path in enumerate(paths):
+        data = Path(path).read_bytes()
+        if not data.startswith(b'\x89PNG') or len(data) > 10000000:
+            raise BotError('Invalid or oversized report image')
+        data = telegram_photo(data)
+        name = 'photo' + str(i)
+        item = {'type': 'photo', 'media': 'attach://' + name}
+        if i == 0:
+            item['caption'] = caption
+        media.append(item)
+        parts.append(('--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"; filename="report.jpg"\r\nContent-Type: image/jpeg\r\n\r\n').encode() + data + b'\r\n')
+    field('chat_id', str(chat_id))
+    field('media', json.dumps(media, ensure_ascii=False))
+    parts.append(('--' + boundary + '--\r\n').encode())
+    request = urllib.request.Request('https://api.telegram.org/bot' + client._token + '/sendMediaGroup', data=b''.join(parts), headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            rejected = album_rejection(json.loads(exc.read(65536)))
+        except Exception:
+            rejected = None
+        if rejected is not None:
+            raise rejected from None
+        raise BotError('Telegram album delivery unconfirmed (HTTP ' + str(exc.code) + '); do not automatically retry') from None
+    except Exception as exc:
+        raise BotError('Telegram album delivery unconfirmed (' + type(exc).__name__ + '); do not automatically retry') from None
+    rejected = album_rejection(payload)
+    if rejected is not None:
+        raise rejected
+    result = payload.get('result', [])
+    if not payload.get('ok') or len(result) != len(paths):
+        raise BotError('Telegram album delivery incomplete; do not automatically retry')
+    for message in result:
+        if message.get('chat', {}).get('id') != chat_id or message.get('chat', {}).get('type') != 'private':
+            raise BotError('Telegram album recipient mismatch', delivery_state='unsafe')
+    return len(result)

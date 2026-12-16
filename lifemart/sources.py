@@ -25,11 +25,14 @@ class Sources:
             'brandId':'','format':'1','date_s':day.strftime('%d.%m.%Y'),'date_do':day.strftime('%d.%m.%Y'),'day_of_week[]':['all'],'night':'2'})
         return revenue_report(html,b.title,day)
     def writeoff(self,b,day):return writeoff_report(self.client.writeoff(b,day),b.title,day)
-    def invoices(self,b,day):
+    def invoice_source(self,b,day):
         self.client.ensure_authenticated()
         params={'Waybill[insert_date_from]':day.strftime('%d.%m.%Y'),'Waybill[insert_date_to]':day.strftime('%d.%m.%Y'),
                 'Waybill[recipient_id][]':b.department,'Waybill[itemsOnPage]':'1000','yt19':'Сформировать'}
         html=self.client.request('/turnover/waybill/report?'+urllib.parse.urlencode(params))
+        return html
+    def invoices(self,b,day):
+        html=self.invoice_source(b,day)
         if re.search(r'Waybill_page(?:=|%3D)[2-9]',html):raise StructureError('Накладные разбиты на страницы')
         doc=Report();doc.feed(html);total=Decimal(0);recognized=False
         for _,rows in doc.tables:
@@ -70,50 +73,6 @@ class Sources:
         if 'marketing' in out or 'tasting' in out:out['marketing_tasting']=out.get('marketing',Decimal(0))+out.get('tasting',Decimal(0))
         # Unknown causes have no destination; keep existing cells unchanged.
         return out
-    def order_read(self,path,data=None):
-        parsed=urllib.parse.urlsplit(path)
-        if parsed.scheme or parsed.netloc:raise StructureError('Только относительные пути СУ')
-        if data is not None and parsed.path!='/turnover/supplyRequest/report':raise StructureError('Изменение заявок запрещено')
-        if data is None and not re.fullmatch(r'/turnover/supplyRequest/view/\d+',parsed.path):raise StructureError('Только чтение карточек')
-        self.client.ensure_authenticated();encoded=urllib.parse.urlencode(data,doseq=True).encode() if data is not None else None
-        deadline=time.monotonic()+180
-        for attempt in range(2):
-            try:
-                with self.client.opener.open('https://su.lifemart.ru'+path,encoded,timeout=min(80,max(1,deadline-time.monotonic()))) as r:
-                    dest=urllib.parse.urlsplit(r.geturl())
-                    if (dest.scheme,dest.netloc,dest.path)!=('https','su.lifemart.ru',parsed.path):raise StructureError('Ответ СУ сменил адрес')
-                    html=r.read().decode()
-                if 'LoginForm[password]' in html:raise StructureError('Сессия СУ истекла')
-                return html
-            except (TimeoutError,urllib.error.URLError):
-                if attempt or time.monotonic()>=deadline:raise
-    def orders(self,b,days,wanted=None):
-        start=min(days)-dt.timedelta(days=7);today=max(days)
-        found={};page=1;pages=1
-        while page<=pages:
-            html=self.order_read('/turnover/supplyRequest/report?SupplyRequest_page='+str(page),{
-                'SupplyRequest[department_id][]':b.department,'SupplyRequest[date_created_from]':start.strftime('%d.%m.%Y'),
-                'SupplyRequest[date_created_to]':today.strftime('%d.%m.%Y'),'SupplyRequest[actual_applications]':'1','yt11':'Сформировать'})
-            doc=Document();doc.feed(html)
-            pages=max([pages]+[int(n) for link in doc.links for n in re.findall(r'SupplyRequest_page=(\d+)',link)])
-            if pages>100:raise StructureError('Слишком много страниц заявок')
-            for row in doc.rows:
-                if len(row)<=11 or not re.fullmatch(r'\d{7,12}',row[1]):continue
-                if text(row[6])!=text(b.title):raise StructureError('Чужой филиал в заявках')
-                arrival=dt.datetime.strptime(row[3],'%d.%m.%Y').date()
-                if arrival not in days or any(x in row[9].casefold() for x in ('отказ','отмен','удален')):continue
-                name=supplier(row[8])
-                if name is None or (wanted is not None and (arrival,name) not in wanted):continue
-                if row[1] in found:raise StructureError('Повтор заявки на страницах')
-                found[row[1]]=(arrival,name)
-            page+=1
-        amounts=defaultdict(Decimal)
-        for ident,(day,name) in found.items():
-            doc=Document();doc.feed(self.order_read('/turnover/supplyRequest/view/'+ident))
-            fields={r[0].strip():r[1].strip() for r in doc.rows if len(r)==2}
-            if fields.get('Подразделение')!=b.title or fields.get('Дата привоза заявки')!=day.strftime('%d.%m.%Y') or supplier(fields.get('Поставщик',''))!=name or not doc.prices:raise StructureError('Карточка заявки не прошла сверку')
-            amounts[day,name]+=sum(doc.prices,Decimal(0))
-        return amounts
 
 class HTTPBI(BIReports):
     def __init__(self,client):
