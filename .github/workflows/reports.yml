@@ -1,7 +1,7 @@
 name: Утренние отчёты
 on:
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '7 3 * * *'
   workflow_dispatch:
     inputs:
       deliver:

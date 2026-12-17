@@ -26,9 +26,9 @@ def status(ok,errors=None):
     message=bot.api('sendMessage',{'chat_id':owner,'text':text,'disable_web_page_preview':True})
     if message.get('chat',{}).get('id')!=owner or not message.get('message_id'):raise StructureError('Нет подтверждения уведомления')
 
-def completed_morning(day):
+def actions_get():
     token=os.getenv('GH_TOKEN');repo=os.getenv('GITHUB_REPOSITORY')
-    if not token or not repo:raise StructureError('Нет доступа к подтверждению утра')
+    if not token or not repo:raise StructureError('Нет доступа к журналу запусков')
     class ArtifactRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,request,fp,code,msg,headers,newurl):
             redirected=super().redirect_request(request,fp,code,msg,headers,newurl)
@@ -39,6 +39,10 @@ def completed_morning(day):
     def get(path):
         request=urllib.request.Request('https://api.github.com/repos/'+repo+path,headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json'})
         with opener.open(request,timeout=30) as r:return r.read()
+    return get
+
+def completed_morning(day):
+    get=actions_get()
     runs=json.loads(get('/actions/workflows/fill.yml/runs?status=success&per_page=30'))['workflow_runs']
     for run in runs:
         created=dt.datetime.fromisoformat(run['created_at'].replace('Z','+00:00')).astimezone(ZoneInfo('Asia/Yekaterinburg')).date()
@@ -52,6 +56,54 @@ def completed_morning(day):
                 receipt=json.loads(z.read('run-result.json'))
             if receipt.get('date')==day.isoformat() and receipt.get('stage')=='morning' and receipt.get('apply') is True and not receipt.get('errors'):return True
     return False
+
+def previous_delivery(day,get=None):
+    """Reuse successful branch receipts; do not guess after interrupted sends."""
+    from urllib.parse import urlencode
+    get=get or actions_get()
+    current=os.getenv('GITHUB_RUN_ID')
+    if not current:raise StructureError('Нет идентификатора запуска отчётов')
+    local=ZoneInfo('Asia/Yekaterinburg')
+    start=dt.datetime.combine(day+dt.timedelta(days=1),dt.time(),tzinfo=local)
+    end=start+dt.timedelta(days=1)
+    bounds='..'.join(t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') for t in (start,end))
+    payload=json.loads(get('/actions/workflows/reports.yml/runs?'+urlencode({'created':bounds,'per_page':100})))
+    if payload['total_count']>100:raise StructureError('Неполный журнал отправок')
+    names={b.name for b in BRANCHES};accepted=set();uncertain=set()
+    for run in payload['workflow_runs']:
+        rid=str(run['id'])
+        if rid==current:
+            if int(os.getenv('GITHUB_RUN_ATTEMPT','1'))!=1:
+                raise StructureError('Повтор попытки того же запуска: проверьте отправку')
+            continue
+        if run['status'] in {'queued','pending','requested','waiting'}:continue
+        if run['status']!='completed':raise StructureError('Другой запуск ещё не завершён')
+        a=json.loads(get('/actions/runs/'+rid+'/artifacts'))['artifacts']
+        matches=[x for x in a if x['name']=='delivery-receipt-'+rid and not x['expired']]
+        if not matches:
+            jobs=json.loads(get('/actions/runs/'+rid+'/jobs'))['jobs']
+            steps=[step for job in jobs for step in (job.get('steps') or [])]
+            send=[step for step in steps if step['name']=='Assemble complete reports']
+            if (not send and run['conclusion'] not in {'cancelled','skipped','startup_failure'}) or any(
+                step.get('started_at') and step.get('conclusion')!='skipped' for step in send):
+                uncertain.update(names)
+            continue
+        if len(matches)!=1:raise StructureError('Неоднозначная квитанция отправки')
+        with zipfile.ZipFile(io.BytesIO(get('/actions/artifacts/'+str(matches[0]['id'])+'/zip'))) as z:
+            r=json.loads(z.read('report-result.json'))
+        if r['date']!=day.isoformat():continue
+        delivered=set(r['accepted'])
+        if not delivered<=names:raise StructureError('Некорректная квитанция отправки')
+        accepted.update(delivered)
+        pending=r.get('pending')
+        if pending:
+            if pending not in names:raise StructureError('Некорректная квитанция отправки')
+            uncertain.add(pending)
+        for error in r['errors']:
+            stage=error['stage']
+            uncertain.update(name for name in names if stage==name+' — отправка' and name not in delivered)
+    if uncertain-accepted:raise StructureError('Не подтверждён исход предыдущей отправки: '+', '.join(sorted(uncertain-accepted)))
+    return accepted
 
 def osa_values(payload,day):
     rows=[r for r in bi_rows(payload) if dt.datetime.fromtimestamp(r['__timestamp']/1000,dt.timezone.utc).date()==day]
@@ -96,19 +148,28 @@ def main():
         return 0
     accepted=[];stage='проверка готовности';result={'date':day.isoformat(),'accepted':accepted,'errors':[]}
     try:
-        if args.deliver and not completed_morning(day):raise StructureError('Нет подтверждения успешного утреннего заполнения')
-        for b in BRANCHES:preflight_week(b,day)
+        if args.deliver:
+            prior=previous_delivery(day);accepted.extend(b.name for b in BRANCHES if b.name in prior)
+            print('Ранее приняты: '+(', '.join(accepted) or 'нет'),flush=True)
+            if len(accepted)==len(BRANCHES):
+                receipt.write_text(json.dumps(result,ensure_ascii=False));print(json.dumps(result,ensure_ascii=False))
+                return 0
+            if not completed_morning(day):raise StructureError('Нет подтверждения успешного утреннего заполнения')
+        remaining=[b for b in BRANCHES if b.name not in accepted]
+        for b in remaining:preflight_week(b,day)
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw,tempfile.TemporaryDirectory() as temp:
             browser=pw.chromium.launch(headless=True,executable_path=shutil.which('google-chrome'))
             try:
                 client=ReportSUReports();bi=report_bi(browser,client);bi.authenticate();charts=ReportCharts(bi);sources=Sources();sources.client=client;collected=[]
-                for b in BRANCHES:
+                for b in remaining:
                     stage=b.name+' — сборка';images,text=collect(browser,bi,charts,sources,b,day,Path(temp)/str(b.department));validate_images(images);collected.append((b,images,text))
                 if args.deliver:
                     bot,owner=bot_owner()
                     for b,images,text in collected:
-                        guard(day);stage=b.name+' — отправка';send_album(bot,owner,images,text);accepted.append(b.name)
+                        guard(day);stage=b.name+' — отправка';result['pending']=b.name
+                        receipt.write_text(json.dumps(result,ensure_ascii=False))
+                        send_album(bot,owner,images,text);accepted.append(b.name);result.pop('pending')
                         receipt.write_text(json.dumps(result,ensure_ascii=False));print(b.name+': album accepted, images=8',flush=True)
             finally:browser.close()
         if args.deliver:status(True)
